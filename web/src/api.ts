@@ -19,7 +19,7 @@ export interface PostTag {
   name: string;
   primary: boolean;
   source: "ai" | "manual";
-  /** Analysis steps that produced an AI tag, e.g. "keywords,claude" (admin only). */
+  /** Analysis steps that produced an AI tag, e.g. "keywords,tagging" (admin only). */
   origin?: string;
 }
 
@@ -43,6 +43,17 @@ export interface Asset {
   height?: number;
   poster_asset_id?: number;
   created_at: string;
+  /** External video host, e.g. "bunny" (absent for videos served by our API). */
+  host?: string;
+  /** Signed streaming URLs for hosted videos (short-lived; refetch the post to renew). */
+  playback?: Playback;
+}
+
+export interface Playback {
+  hls: string;
+  mp4?: string;
+  poster?: string;
+  expires_at: string;
 }
 
 export interface Completion {
@@ -170,6 +181,8 @@ export interface PublicConfig {
   content_language: "ru" | "en";
   max_video_bytes: number;
   max_image_bytes: number;
+  /** "direct": browser uploads videos to the video host; "server": multipart to our API. */
+  video_upload: "direct" | "server";
 }
 
 export class ApiError extends Error {

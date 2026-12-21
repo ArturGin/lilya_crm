@@ -18,6 +18,14 @@ import (
 // ErrPermanent marks failures that must not be retried.
 var ErrPermanent = errors.New("permanent")
 
+// Later asks the worker to run the job again after d without counting this
+// run as a failed attempt. Handlers use it to poll external state.
+func Later(d time.Duration) error { return &laterError{d} }
+
+type laterError struct{ d time.Duration }
+
+func (e *laterError) Error() string { return "check again in " + e.d.String() }
+
 type Handler interface {
 	Handle(ctx context.Context, payload json.RawMessage) error
 	// OnFinalFailure is called once the job is given up on.
@@ -149,6 +157,12 @@ func (w *Worker) runJob(parent context.Context, job *store.Job) {
 	if err == nil {
 		_ = w.store.CompleteJob(bg, job.ID)
 		log.Info("job done", "took", time.Since(start).Round(time.Millisecond).String())
+		return
+	}
+	var later *laterError
+	if errors.As(err, &later) {
+		_ = w.store.RescheduleJob(bg, job.ID, time.Now().Add(later.d))
+		log.Info("job rescheduled", "in", later.d.String())
 		return
 	}
 	if parent.Err() != nil {

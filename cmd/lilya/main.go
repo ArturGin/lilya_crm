@@ -28,6 +28,10 @@ import (
 	"github.com/lilya/practice/internal/config"
 	"github.com/lilya/practice/internal/db"
 	"github.com/lilya/practice/internal/httpapi"
+	"github.com/lilya/practice/internal/integrations/bunny"
+	"github.com/lilya/practice/internal/integrations/fake"
+	"github.com/lilya/practice/internal/integrations/openrouter"
+	"github.com/lilya/practice/internal/integrations/whisperapi"
 	"github.com/lilya/practice/internal/media"
 	"github.com/lilya/practice/internal/pipeline"
 	"github.com/lilya/practice/internal/storage"
@@ -36,6 +40,9 @@ import (
 	"github.com/lilya/practice/internal/worker"
 	"github.com/lilya/practice/web"
 )
+
+// version is the git commit the binary was built from (set by the Docker build).
+var version = "dev"
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -128,6 +135,18 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		TempDir:  local.TempDir(),
 		Lang:     cfg.AnalysisLanguage,
 	}
+	switch cfg.VideoHost {
+	case "bunny":
+		pl.Video = &bunny.Client{LibraryID: cfg.BunnyLibraryID, APIKey: cfg.BunnyAPIKey,
+			CDNHost: cfg.BunnyCDNHost, TokenKey: cfg.BunnyTokenKey}
+		log.Info("video host: Bunny Stream", "library", cfg.BunnyLibraryID, "cdn", cfg.BunnyCDNHost,
+			"signed_urls", cfg.BunnyTokenKey != "")
+		if cfg.BunnyTokenKey == "" {
+			log.Warn("BUNNY_TOKEN_KEY is not set: video URLs are unsigned and can be shared")
+		}
+	default:
+		log.Info("video host: local (videos are stored and streamed by this server)")
+	}
 	pl.Register()
 
 	var bot *telegram.Bot
@@ -172,7 +191,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("listening", "addr", cfg.ListenAddr, "public_url", cfg.PublicURL)
+		log.Info("listening", "addr", cfg.ListenAddr, "public_url", cfg.PublicURL, "version", version)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -198,40 +217,52 @@ func serve(ctx context.Context, log *slog.Logger) error {
 }
 
 // buildAnalysis registers the available analysis steps, in execution order.
-// To plug in a new tool or model, implement analysis.Step and add it here.
+// This is the only place where integrations are chosen and wired to the
+// business logic; to plug in a new tool or model, implement analysis.Step
+// (or analysis.Transcriber / analysis.LLM) and add it here.
 func buildAnalysis(cfg config.Config, log *slog.Logger) (*analysis.Runner, error) {
+	or := &openrouter.Client{APIKey: cfg.OpenRouterAPIKey, AppURL: cfg.PublicURL, AppTitle: "Lilya practice library"}
+
 	var steps []analysis.Step
-	if cfg.TranscribeEnabled {
-		prompt := cfg.TranscribePrompt
-		if prompt == "" {
-			prompt = analysis.WhisperPrompt(cfg.AnalysisLanguage)
+	var tr analysis.Transcriber
+	switch cfg.TranscribeProvider {
+	case "openrouter":
+		tr = &openrouter.Transcriber{Client: or, ModelName: orDefault(cfg.TranscribeModel, openrouter.DefaultTranscribeModel),
+			Prompt: orDefault(cfg.TranscribePrompt, analysis.WhisperPrompt(cfg.AnalysisLanguage))}
+	case "whisper":
+		tr = &whisperapi.Transcriber{
+			ProviderName:   whisperProvider(cfg.TranscribeBaseURL),
+			BaseURL:        cfg.TranscribeBaseURL,
+			APIKey:         cfg.TranscribeAPIKey,
+			ModelName:      orDefault(cfg.TranscribeModel, "whisper-1"),
+			Prompt:         orDefault(cfg.TranscribePrompt, analysis.WhisperPrompt(cfg.AnalysisLanguage)),
+			ResponseFormat: cfg.TranscribeResponseFormat,
 		}
-		steps = append(steps, &analysis.TranscribeStep{
-			T: &analysis.OpenAICompatTranscriber{
-				ProviderName:   cfg.TranscribeProvider,
-				BaseURL:        cfg.TranscribeBaseURL,
-				APIKey:         cfg.TranscribeAPIKey,
-				ModelName:      cfg.TranscribeModel,
-				Prompt:         prompt,
-				ResponseFormat: cfg.TranscribeResponseFormat,
-			},
-			Language:     cfg.TranscribeLanguage,
-			ChunkSeconds: cfg.TranscribeChunkSeconds,
-		})
+	case "fake":
+		tr = fake.Transcriber{}
+	}
+	if tr != nil {
+		steps = append(steps, &analysis.TranscribeStep{T: tr, Language: cfg.TranscribeLanguage, ChunkSeconds: cfg.TranscribeChunkSeconds})
 	}
 	if cfg.KeywordsEnabled {
 		steps = append(steps, analysis.KeywordStep{})
 	}
-	if cfg.ClaudeEnabled {
-		steps = append(steps, analysis.NewClaudeStep(analysis.ClaudeStep{
-			ModelName:     cfg.ClaudeModel,
-			Effort:        cfg.ClaudeEffort,
+	var llm analysis.LLM
+	switch cfg.TagProvider {
+	case "openrouter":
+		llm = &openrouter.LLM{Client: or, ModelName: orDefault(cfg.TagModel, openrouter.DefaultTagModel), Effort: cfg.TagEffort}
+	case "fake":
+		llm = fake.LLM{}
+	}
+	if llm != nil {
+		steps = append(steps, &analysis.TagStep{
+			LLM:           llm,
 			Lang:          cfg.AnalysisLanguage,
-			UseFrames:     config.Has(cfg.ClaudeInputs, "frames"),
-			UseTranscript: config.Has(cfg.ClaudeInputs, "transcript"),
-			MaxFrames:     cfg.ClaudeMaxFrames,
-			FrameWidth:    cfg.ClaudeFrameWidth,
-		}))
+			UseFrames:     config.Has(cfg.TagInputs, "frames"),
+			UseTranscript: config.Has(cfg.TagInputs, "transcript"),
+			MaxFrames:     cfg.TagMaxFrames,
+			FrameWidth:    cfg.TagFrameWidth,
+		})
 	}
 	runner, err := analysis.NewRunner(steps, cfg.AnalysisSteps)
 	if err != nil {
@@ -241,13 +272,32 @@ func buildAnalysis(cfg config.Config, log *slog.Logger) (*analysis.Runner, error
 		log.Info("analysis step available", "step", s.Name, "provider", s.Provider, "model", s.Model,
 			"default", config.Has(runner.Defaults(), s.Name))
 	}
-	if !cfg.TranscribeEnabled {
-		log.Warn("speech transcription disabled (set TRANSCRIBE_BASE_URL and/or TRANSCRIBE_API_KEY)")
+	if tr == nil {
+		log.Warn("speech transcription disabled (set OPENROUTER_API_KEY, or TRANSCRIBE_PROVIDER=fake for development)")
 	}
-	if !cfg.ClaudeEnabled {
-		log.Warn("Claude analysis disabled (set ANTHROPIC_API_KEY)")
+	if llm == nil {
+		log.Warn("AI tagging disabled (set OPENROUTER_API_KEY, or TAG_PROVIDER=fake for development)")
 	}
 	return runner, nil
+}
+
+func orDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+// whisperProvider labels transcripts by the Whisper endpoint they came from.
+func whisperProvider(baseURL string) string {
+	switch {
+	case strings.Contains(baseURL, "api.openai.com"):
+		return "openai"
+	case strings.Contains(baseURL, "groq.com"):
+		return "groq"
+	default:
+		return "whisper-server"
+	}
 }
 
 func readPassword() (string, error) {
@@ -370,4 +420,3 @@ func setRole(ctx context.Context, log *slog.Logger, args []string) error {
 		return nil
 	})
 }
-

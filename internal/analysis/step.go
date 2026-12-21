@@ -12,13 +12,7 @@ import (
 	"github.com/lilya/practice/internal/media"
 )
 
-// Step is one pluggable analysis stage. To add a new tool, model or approach
-// (pose estimation, another LLM, a human-review import, ...), implement Step
-// and register it in cmd/lilya — nothing else needs to change.
-type Step interface {
-	Info() StepInfo
-	Run(ctx context.Context, sc *StepContext) (*StepOutput, error)
-}
+// The Step interface itself lives in contracts.go.
 
 // StepInfo describes a step to admins and in stored run records.
 type StepInfo struct {
@@ -55,13 +49,6 @@ var ErrSkip = errors.New("skipped")
 
 func skipf(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrSkip}, args...)...)
-}
-
-// TranscriptCache stores transcripts per asset so re-analysis does not pay
-// for transcription again.
-type TranscriptCache interface {
-	GetTranscript(ctx context.Context, assetID int64, provider, model string) (*Transcript, error)
-	PutTranscript(ctx context.Context, assetID int64, t *Transcript) error
 }
 
 // StepContext carries the inputs available to steps and accumulates the
@@ -149,15 +136,23 @@ func NewRunner(steps []Step, defaults []string) (*Runner, error) {
 		return r, nil
 	}
 	for _, d := range defaults {
-		if r.find(d) == nil {
+		s := r.find(d)
+		if s == nil {
 			return nil, fmt.Errorf("ANALYSIS_STEPS: step %q is not available (available: %s)", d, strings.Join(r.names(), ", "))
 		}
+		r.defaults = append(r.defaults, s.Info().Name)
 	}
-	r.defaults = defaults
 	return r, nil
 }
 
+// stepAliases maps step names stored by older versions (in queued jobs and
+// ANALYSIS_STEPS) to the current ones.
+var stepAliases = map[string]string{"claude": "tagging"}
+
 func (r *Runner) find(name string) Step {
+	if alias, ok := stepAliases[name]; ok {
+		name = alias
+	}
 	for _, s := range r.steps {
 		if s.Info().Name == name {
 			return s
@@ -193,10 +188,11 @@ func (r *Runner) Resolve(requested []string) ([]Step, error) {
 	}
 	want := map[string]bool{}
 	for _, n := range requested {
-		if r.find(n) == nil {
+		s := r.find(n)
+		if s == nil {
 			return nil, fmt.Errorf("unknown analysis step %q", n)
 		}
-		want[n] = true
+		want[s.Info().Name] = true
 	}
 	var out []Step
 	for _, s := range r.steps {

@@ -114,6 +114,7 @@ func (s *Server) writeAdminPost(w http.ResponseWriter, r *http.Request, id int64
 		s.internalError(w, r, err)
 		return
 	}
+	s.addPlayback(&p)
 	writeJSON(w, status, p)
 }
 

@@ -13,6 +13,8 @@ import {
   type TagKind,
   type UploadHandle,
 } from "../api";
+import { VideoPlayer } from "../components/VideoPlayer";
+import { uploadVideo } from "../videoUpload";
 import { useApp } from "../app-state";
 import { useI18n, type MsgKey } from "../i18n";
 import { formatBytes, formatClock, formatDate, formatMinutes } from "../util";
@@ -174,7 +176,7 @@ function VideoSection({ post, onChange }: { post: PostDetail; onChange: (p: Post
       return;
     }
     setProgress(0);
-    handle.current = upload<PostDetail>(`/admin/posts/${post.id}/video`, file, {}, setProgress);
+    handle.current = uploadVideo(post.id, file, config?.video_upload ?? "server", setProgress);
     try {
       onChange(await handle.current.promise);
     } catch (e) {
@@ -198,15 +200,7 @@ function VideoSection({ post, onChange }: { post: PostDetail; onChange: (p: Post
             </span>
           </p>
           {v.error && <p className="form-error">{v.error}</p>}
-          {v.status === "ready" && (
-            <video
-              controls
-              preload="metadata"
-              className="admin-video"
-              poster={v.poster_asset_id ? mediaUrl(v.poster_asset_id) : undefined}
-              src={mediaUrl(v.id)}
-            />
-          )}
+          {v.status === "ready" && <VideoPlayer video={v} className="admin-video" />}
         </div>
       )}
       {progress !== null ? (

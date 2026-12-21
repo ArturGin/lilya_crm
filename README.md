@@ -1,11 +1,13 @@
 # Practice library
 
-A members-only library of recorded yoga and movement practices. An admin uploads a video post. The server makes the
-video web-playable and runs a pluggable analysis pipeline on it: speech transcription (Whisper) → pose dictionary
-matching → Claude. The pipeline produces the poses, targeted body areas and focus, which become searchable tags.
+A members-only library of recorded yoga and movement practices. An admin uploads a video post. The video is stored
+and streamed by [Bunny Stream](https://bunny.net/stream/) (or by the server itself in development), and the server
+runs a pluggable analysis pipeline on it: speech transcription → pose dictionary matching →
+AI tagging (both AI steps through [OpenRouter](https://openrouter.ai), one key). The pipeline produces the poses, targeted body areas and focus, which become searchable tags.
 Members search and filter the library, watch practices and mark them as done.
 
-See **[PLAN.md](PLAN.md)** for the architecture, design decisions and roadmap.
+See **[PLAN.md](PLAN.md)** for the architecture, design decisions and roadmap, and **[AGENTS.md](AGENTS.md)** for
+how the code is split between business logic and integrations (read it before contributing).
 
 ```
 cmd/lilya/            entrypoint: serve | migrate | create-user | set-password | set-role
@@ -16,11 +18,18 @@ internal/
   auth/               argon2id passwords, session tokens
   storage/            Storage interface + local-disk implementation (S3 later)
   media/              ffprobe / ffmpeg wrapper
-  analysis/           pipeline steps: transcribe (Whisper API), keywords (pose dictionary), claude; vocabularies
+  analysis/           pipeline steps (transcribe, keywords, tagging), prompts, vocabularies, contracts.go
+  videohost/          the video host contract
   pipeline/           background jobs: video.process → video.analyze
   worker/             Postgres-backed job runner
   httpapi/            JSON API + SPA hosting
   telegram/           admin bot: pipeline notifications, video uploads
+  integrations/       external services behind interfaces (owner-reviewed, see AGENTS.md)
+    openrouter/       transcription + tagging LLM calls
+    bunny/            video hosting: upload, encoding status, signed HLS URLs
+    whisperapi/       optional OpenAI-compatible Whisper transcription
+    telegram/         Telegram Bot API client
+    fake/             offline stand-ins for development and tests
 web/                  React + TypeScript SPA (built into web/dist and embedded into the binary)
 deploy/Caddyfile      reverse proxy with automatic HTTPS
 ```
@@ -33,11 +42,8 @@ Requirements: Go 1.26+, Node 20.19+, PostgreSQL 14+, ffmpeg.
 createdb lilya
 export DATABASE_URL="postgres://$USER@localhost:5432/lilya?sslmode=disable"
 export COOKIE_SECURE=false ALLOW_SIGNUP=true DATA_DIR=./data
-export ANTHROPIC_API_KEY=...            # optional: enables the Claude step
-# optional: speech transcription via a local Whisper server
-docker run -d -p 8010:8000 -v hf-hub-cache:/home/ubuntu/.cache/huggingface/hub ghcr.io/speaches-ai/speaches:latest-cpu
-curl -X POST localhost:8010/v1/models/Systran/faster-whisper-small     # one-time model download
-export TRANSCRIBE_BASE_URL=http://localhost:8010/v1 TRANSCRIBE_MODEL=Systran/faster-whisper-small
+export TRANSCRIBE_PROVIDER=fake TAG_PROVIDER=fake   # analysis with canned results, no keys needed
+# or real models: export OPENROUTER_API_KEY=sk-or-...
 
 go run ./cmd/lilya create-user -email you@example.com -admin   # prompts for a password
 go run ./cmd/lilya serve                                        # API on :8080
@@ -52,7 +58,8 @@ Tests:
 
 ```bash
 go test ./...
-createdb lilya_test && TEST_DATABASE_URL="postgres://$USER@localhost:5432/lilya_test?sslmode=disable" go test ./internal/pipeline ./internal/telegram   # use an empty database
+# database tests: use a fresh, empty database each time and run packages one at a time
+createdb lilya_test && TEST_DATABASE_URL="postgres://$USER@localhost:5432/lilya_test?sslmode=disable" go test -p 1 ./...
 cd web && npm run typecheck
 ```
 
@@ -62,18 +69,47 @@ keyword tests use real faster-whisper output, including its recognition errors.
 
 ## Deploy (single VPS, Docker Compose)
 
-1. Point a DNS record at the server and open ports 80 and 443.
-2. Set up the config:
-   ```bash
-   cp .env.example .env   # set DOMAIN, POSTGRES_PASSWORD, transcription + ANTHROPIC_API_KEY
-   docker compose --profile whisper up -d --build   # drop "--profile whisper" if using OpenAI/Groq
-   docker compose exec app lilya create-user -email you@example.com -admin
-   ```
-3. Caddy gets a TLS certificate automatically. Media lives in the `media` volume and the database in `pgdata`.
-   Back up both.
+Every merge to `main` is deployed automatically:
 
-Migrations run automatically when the server starts. Registration is closed by default (`ALLOW_SIGNUP=false`):
-create members with `lilya create-user -email … [-name …]`, or open sign-up.
+```
+PR → CI (tests, typecheck, image build) → review → merge
+   → CI pushes ghcr.io/arturgin/lilya_crm:main (+ :sha-<commit>)
+   → the server's timer (every 2 min) pulls it, restarts the app, checks health, rolls back if unhealthy
+```
+
+GitHub never logs in to the server: the server pulls a public image. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+**First-time server setup** (Ubuntu/Debian VPS with Docker and the compose plugin installed):
+
+1. Point a DNS record at the server and open ports 80 and 443.
+2. Get the deploy files and configure:
+   ```bash
+   sudo git clone https://github.com/ArturGin/lilya_crm.git /opt/lilya && cd /opt/lilya
+   sudo cp .env.example .env && sudo nano .env   # DOMAIN, POSTGRES_PASSWORD, OPENROUTER_API_KEY, BUNNY_*
+   sudo docker compose pull && sudo docker compose up -d
+   sudo docker compose exec app lilya create-user -email you@example.com -admin
+   ```
+3. Turn on automatic updates:
+   ```bash
+   sudo cp deploy/systemd/lilya-update.* /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable --now lilya-update.timer
+   journalctl -u lilya-update -f      # watch deploys
+   ```
+4. Caddy gets a TLS certificate automatically. The database lives in the `pgdata` volume. Back it up (videos are on
+   Bunny; local `media` holds posters, images and any videos from before Bunny).
+
+**Operating it**
+
+- Migrations run automatically when the app starts. They must be additive so a rollback keeps working.
+- Roll back manually or freeze a version: set `APP_TAG=sha-<commit>` in `.env`, then `docker compose up -d app`.
+  Remove the line to follow `main` again.
+- A version that fails its health check is rolled back and skipped until a newer image is published
+  (`/var/lib/lilya-deploy/bad-images`).
+- Changes to `docker-compose.yml` or `deploy/` are not applied automatically: run
+  `git pull && docker compose up -d` on the server after merging them.
+
+Registration is closed by default (`ALLOW_SIGNUP=false`): create members with
+`lilya create-user -email … [-name …]`, or open sign-up.
 
 ## Configuration
 
@@ -89,15 +125,43 @@ All settings are environment variables. See `.env.example`. The main ones:
 | `ALLOW_SIGNUP` | `false` | open self-registration |
 | `ANALYSIS_STEPS` | all available | steps that run automatically after upload |
 | `ANALYSIS_LANGUAGE` | `ru` | language of summaries, pose names and the transcription hint |
-| `TRANSCRIBE_BASE_URL` / `TRANSCRIBE_API_KEY` / `TRANSCRIBE_MODEL` | — / — / `whisper-1` | enables the `transcribe` step (OpenAI-compatible API) |
+| `OPENROUTER_API_KEY` | — | enables the `transcribe` and `tagging` steps |
+| `TRANSCRIBE_PROVIDER` | `openrouter` with a key | `openrouter` \| `whisper` (OpenAI-compatible API, set `TRANSCRIBE_BASE_URL`/`_API_KEY`) \| `fake` \| `none` |
+| `TRANSCRIBE_MODEL` | `google/gemini-3.1-flash-lite` | (`whisper-1` for `whisper`) |
 | `KEYWORDS_ENABLED` | `true` | the `keywords` step |
-| `ANTHROPIC_API_KEY` | — | enables the `claude` step |
-| `CLAUDE_MODEL` / `CLAUDE_EFFORT` | `claude-opus-5-5` / `high` | |
-| `CLAUDE_INPUTS` | `transcript,frames` | what Claude looks at |
-| `CLAUDE_MAX_FRAMES` | `90` | frames sampled per video (at most 1 frame per 8 s) |
+| `TAG_PROVIDER` | `openrouter` with a key | `openrouter` \| `fake` \| `none` |
+| `TAG_MODEL` / `TAG_EFFORT` | `anthropic/claude-haiku-5.5` / model default | |
+| `TAG_INPUTS` | `transcript,frames` | what the tagging model looks at |
+| `TAG_MAX_FRAMES` | `90` | frames sampled per video (at most 1 frame per 8 s) |
+| `BUNNY_LIBRARY_ID` / `BUNNY_API_KEY` / `BUNNY_CDN_HOST` | — | enables Bunny Stream video hosting |
+| `BUNNY_TOKEN_KEY` | — | signs playback URLs (strongly recommended) |
+| `VIDEO_HOST` | `bunny` with a library id, else `local` | |
 | `MAX_VIDEO_MB` / `MAX_IMAGE_MB` | `4096` / `20` | |
 | `TELEGRAM_BOT_TOKEN` | — | enables the admin Telegram bot |
 | `TELEGRAM_API_URL` | `https://api.telegram.org` | Bot API endpoint; a local server lifts the 20 MB download limit |
+
+## Video hosting
+
+With Bunny configured, videos are stored, encoded and streamed by Bunny Stream; without it (development) the
+server makes them web-playable with ffmpeg and streams them itself.
+
+- **Uploads from the admin page** go straight from the browser to Bunny over TUS (resumable, any size). The file
+  never passes through our server, so proxy limits such as Cloudflare's 100 MB don't apply.
+- **Uploads through the Telegram bot** arrive at the server, which forwards them to Bunny.
+- The server polls Bunny until encoding finishes, keeps a copy of the thumbnail as the poster, and starts the
+  analysis on a small MP4 rendition it downloads.
+- Members play HLS from Bunny's CDN in the site's own player (hls.js where the browser has no native HLS), so
+  jumping to a pose's timestamp works. URLs are signed and expire after 6 hours.
+
+**Bunny setup** (once, in the Bunny dashboard):
+
+1. Stream → Add Video Library. In the library's **API** tab, copy the library ID, the API key and the CDN hostname
+   into `BUNNY_LIBRARY_ID`, `BUNNY_API_KEY` and `BUNNY_CDN_HOST`.
+2. **Encoding**: enable **MP4 fallback** (analysis downloads a small MP4; this applies to videos uploaded after you
+   enable it). Choose the resolutions you want (e.g. 360p, 720p, 1080p).
+3. **Security**: enable **CDN token authentication** and copy its key into `BUNNY_TOKEN_KEY`. Without it,
+   playback links never expire and can be shared. Optionally add your domain to the allowed referrers.
+4. Deleting a post or replacing its video also deletes the video in Bunny.
 
 ## Telegram bot
 
@@ -121,7 +185,7 @@ videos (up to 2 GB, or 4 GB with Telegram Premium), run the local Bot API server
 1. Get `api_id` and `api_hash` at <https://my.telegram.org> (API development tools).
 2. Move the bot off the public API once: `curl https://api.telegram.org/bot<TOKEN>/logOut`.
 3. In `.env`, set `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` and `TELEGRAM_API_URL=http://telegram-bot-api:8081`.
-4. `docker compose --profile telegram up -d` (add `--profile whisper` if you use it).
+4. `docker compose --profile telegram up -d`.
 
 The server stores downloads on the app's `/data` volume. The app moves each video into media storage and deletes
 the server's copy.
@@ -134,20 +198,24 @@ and models can be compared side by side in the admin UI.
 
 | Step | Uses | Produces | Cost |
 |---|---|---|---|
-| `transcribe` | audio track | timestamped transcript. The transcript is cached per video, made full-text searchable, and readable by admins. | self-hosted: CPU time; OpenAI: ~$0.36 per hour of audio |
+| `transcribe` | audio track | timestamped transcript. The transcript is cached per video, made full-text searchable, and readable by admins. | Gemini Flash-Lite: ~$0.10 per hour of audio |
 | `keywords` | transcript | poses (with timestamps), focus and body areas from the built-in RU/EN/Sanskrit pose dictionary | free |
-| `claude` | transcript, frames, earlier findings | summary, level, intensity, props, cautions, and a verified pose/focus/body-area list | Claude API |
+| `tagging` | transcript, frames, earlier findings | summary, level, intensity, props, cautions, and a verified pose/focus/body-area list | Claude Haiku: ~$0.01–0.02 per video |
 
-Merging: `keywords` adds its findings to what earlier steps found. `claude` refines: it sees earlier findings as
+Merging: `keywords` adds its findings to what earlier steps found. `tagging` refines: it sees earlier findings as
 hints and returns its own verdict. For example, the keyword step reports "headstand" for "стойку на голове сегодня
-не делаем" ("no headstand today"); Claude can drop it. Every pose, focus and body-area tag records which steps
+не делаем" ("no headstand today"); the model can drop it. (`claude`, the step's old name, still works as an alias.) Every pose, focus and body-area tag records which steps
 found it (`origin`). Manual tag edits survive re-analysis.
 
 Admins can re-run analysis with any combination of steps, and can force a fresh transcription.
 
-**Adding a tool, model or approach** (pose estimation, another LLM, another speech-to-text vendor):
-implement `analysis.Step` (or `analysis.Transcriber` for speech-to-text) and register it in `buildAnalysis` in
-`cmd/lilya/main.go`. The DB schema, API and UI don't need changes. Pose slugs come from the shared dictionary in
+**Changing what the AI does** (prompt wording, schema fields, vocabularies): edit `internal/analysis/prompts.go`,
+`vocabulary.go` and `poses.go`. That is business logic and needs no integration changes. To try another model,
+set `TAG_MODEL` / `TRANSCRIBE_MODEL` to any OpenRouter model id.
+
+**Adding a tool, model or approach** (pose estimation, another provider): implement `analysis.Step`, or
+`analysis.Transcriber` / `analysis.LLM` (see `internal/analysis/contracts.go`), put the provider code under
+`internal/integrations/`, and register it in `buildAnalysis` in `cmd/lilya/main.go`. The DB schema, API and UI don't need changes. Pose slugs come from the shared dictionary in
 `internal/analysis/poses.go`, so the same pose becomes the same tag whichever tool finds it.
 
 ## API (v1)

@@ -42,16 +42,6 @@ func (t *Transcript) ForPrompt() string {
 	return b.String()
 }
 
-// Transcriber turns an audio file into text with timestamps. Implementations:
-// any OpenAI-compatible /audio/transcriptions endpoint (OpenAI Whisper, Groq,
-// self-hosted faster-whisper via speaches, ...). Add others (local
-// whisper.cpp CLI, Deepgram, AssemblyAI) by implementing this interface.
-type Transcriber interface {
-	Provider() string
-	Model() string
-	Transcribe(ctx context.Context, audioPath, language string) (*Transcript, error)
-}
-
 // TranscribeStep extracts the audio track, transcribes it in chunks and caches
 // the transcript per video.
 type TranscribeStep struct {
@@ -64,7 +54,7 @@ func (s *TranscribeStep) Info() StepInfo {
 	return StepInfo{
 		Name:        "transcribe",
 		Title:       "Speech transcription",
-		Description: "Transcribes the teacher's voice (Whisper-compatible API). The transcript is searchable and feeds later steps.",
+		Description: "Transcribes the teacher's voice. The transcript is searchable and feeds later steps.",
 		Provider:    s.T.Provider(),
 		Model:       s.T.Model(),
 		Uses:        []string{"audio"},

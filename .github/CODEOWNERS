@@ -1,0 +1,40 @@
+# Paths listed here are owner-reviewed: GitHub automatically requests review
+# from the owner on every pull request that touches them, and (with "Require
+# review from Code Owners" enabled in the main ruleset) the PR cannot merge
+# without the owner's approval. Contributors don't need to do anything extra.
+#
+# Everything not listed (pages, components, styles, store queries, handlers,
+# prompts, vocabularies, migrations, tests) is open for normal review.
+# See AGENTS.md for the reasoning.
+
+# External services: AI providers, video hosting, Telegram API.
+/internal/integrations/                @ArturGin
+# The interfaces between business logic and those services.
+/internal/analysis/contracts.go        @ArturGin
+/internal/videohost/                   @ArturGin
+# Which integration is used where, and all configuration.
+/cmd/                                  @ArturGin
+/internal/config/                      @ArturGin
+
+# Security: passwords, sessions, login, headers/CSP, rate limits, media storage.
+/internal/auth/                        @ArturGin
+/internal/httpapi/auth.go              @ArturGin
+/internal/httpapi/middleware.go        @ArturGin
+/internal/httpapi/ratelimit.go         @ArturGin
+/internal/storage/                     @ArturGin
+
+# Dependencies (supply chain: every merge is deployed automatically).
+/go.mod                                @ArturGin
+/go.sum                                @ArturGin
+/web/package.json                      @ArturGin
+/web/package-lock.json                 @ArturGin
+
+# Build, deploy and CI.
+/Dockerfile                            @ArturGin
+/docker-compose.yml                    @ArturGin
+/deploy/                               @ArturGin
+/.github/                              @ArturGin
+
+# The rules themselves.
+/AGENTS.md                             @ArturGin
+/CLAUDE.md                             @ArturGin

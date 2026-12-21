@@ -1,12 +1,14 @@
-# Production-style stack: Postgres + app + Caddy (automatic HTTPS),
-# optionally a self-hosted Whisper server for speech transcription.
+# Production stack: Postgres + app + Caddy (automatic HTTPS).
 #
 #   cp .env.example .env            # fill in DOMAIN, POSTGRES_PASSWORD, keys
-#   docker compose up -d --build                     # without self-hosted Whisper
-#   docker compose --profile whisper up -d --build   # with self-hosted Whisper
-#   docker compose --profile telegram up -d --build  # with the local Telegram Bot API server
-#   (profiles combine: --profile whisper --profile telegram)
+#   docker compose pull && docker compose up -d       # run the published image
+#   docker compose up -d --build                      # or build from this checkout
+#   docker compose --profile telegram up -d           # + local Telegram Bot API server
 #   docker compose exec app lilya create-user -email you@example.com -admin
+#
+# The app image is built by CI on every merge to main and published to GHCR.
+# deploy/update.sh (run by a systemd timer) pulls and deploys new images.
+# Pin a version by setting APP_TAG=sha-<commit> in .env (stops auto-updates).
 services:
   db:
     image: postgres:17-alpine
@@ -23,6 +25,7 @@ services:
       retries: 10
 
   app:
+    image: ${APP_IMAGE:-ghcr.io/arturgin/lilya_crm}:${APP_TAG:-main}
     build: .
     restart: unless-stopped
     env_file: .env
@@ -53,21 +56,6 @@ services:
     depends_on:
       - app
 
-  # --- optional: self-hosted speech-to-text (OpenAI-compatible API) ---
-  # Set TRANSCRIBE_BASE_URL=http://whisper:8000/v1 in .env. CPU inference:
-  # faster-whisper-small transcribes roughly in real time on 4 cores;
-  # "Systran/faster-whisper-base" is ~3x faster, "...-medium" more accurate.
-  whisper:
-    image: ghcr.io/speaches-ai/speaches:latest-cpu
-    profiles: [whisper]
-    restart: unless-stopped
-    volumes:
-      - whisper_models:/home/ubuntu/.cache/huggingface/hub
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
-      interval: 10s
-      retries: 30
-
   # --- optional: local Telegram Bot API server, so the admin bot can receive
   # videos larger than 20 MB (the public Bot API limit). Needs TELEGRAM_API_ID /
   # TELEGRAM_API_HASH from https://my.telegram.org and, in .env,
@@ -92,19 +80,8 @@ services:
     volumes:
       - media:/data
 
-  # Downloads the configured model into the whisper volume (idempotent).
-  whisper-model:
-    image: ghcr.io/speaches-ai/speaches:latest-cpu
-    profiles: [whisper]
-    restart: "no"
-    entrypoint: ["curl", "-fsS", "-X", "POST", "http://whisper:8000/v1/models/${TRANSCRIBE_MODEL:-Systran/faster-whisper-small}"]
-    depends_on:
-      whisper:
-        condition: service_healthy
-
 volumes:
   pgdata:
   media:
   caddy_data:
   caddy_config:
-  whisper_models:

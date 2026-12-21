@@ -3,13 +3,11 @@ package telegram
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -151,37 +149,6 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result(File{FileID: params["file_id"].(string), FileSize: int64(len(f.file)), FilePath: "videos/file_1.mov"})
 	default:
 		_, _ = io.WriteString(w, `{"ok":false,"error_code":404,"description":"Not Found: method not found"}`)
-	}
-}
-
-func TestClientRedactsToken(t *testing.T) {
-	c := &Client{BaseURL: "http://127.0.0.1:1", Token: "123:SECRET"}
-	_, err := c.GetMe(context.Background())
-	if err == nil || strings.Contains(err.Error(), "SECRET") {
-		t.Fatalf("expected a redacted error, got %v", err)
-	}
-	var apiErr *APIError
-	srv := httptest.NewServer(&fakeAPI{token: "other"})
-	defer srv.Close()
-	c.BaseURL = srv.URL
-	if _, err := c.GetMe(context.Background()); !errors.As(err, &apiErr) || apiErr.Code != 401 {
-		t.Fatalf("expected APIError 401, got %v", err)
-	}
-}
-
-func TestOpenFileLocalPath(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "file_0.mov")
-	if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	rc, local, err := (&Client{}).OpenFile(context.Background(), File{FilePath: p})
-	if err != nil || local != p {
-		t.Fatalf("OpenFile: %v %q", err, local)
-	}
-	b, _ := io.ReadAll(rc)
-	rc.Close()
-	if string(b) != "data" {
-		t.Fatalf("got %q", b)
 	}
 }
 

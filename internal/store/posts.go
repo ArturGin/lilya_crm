@@ -144,6 +144,33 @@ func (s *Store) AttachVideo(ctx context.Context, postID int64, n NewAsset) (Asse
 	return asset, oldID, err
 }
 
+// AttachExistingVideo makes an already created video asset (e.g. one that a
+// browser uploaded straight to the video host) the post's video. It returns
+// the id of the replaced video, if any.
+func (s *Store) AttachExistingVideo(ctx context.Context, postID, assetID int64) (*int64, error) {
+	var oldID *int64
+	err := s.InTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT video_asset_id FROM posts WHERE id = $1 FOR UPDATE`, postID).Scan(&oldID); err != nil {
+			return mapErr(err)
+		}
+		if oldID != nil && *oldID == assetID {
+			oldID = nil
+			return nil
+		}
+		tag, err := tx.Exec(ctx, `UPDATE posts SET video_asset_id = $2, duration_seconds = NULL, updated_at = now()
+			WHERE id = $1 AND EXISTS (SELECT 1 FROM media_assets WHERE id = $2 AND kind = 'video')
+			  AND NOT EXISTS (SELECT 1 FROM posts WHERE video_asset_id = $2 AND id <> $1)`, postID, assetID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+	return oldID, err
+}
+
 func (s *Store) AddAttachment(ctx context.Context, postID int64, n NewAsset, caption string) (Asset, error) {
 	var asset Asset
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
@@ -210,7 +237,7 @@ func (s *Store) GetPost(ctx context.Context, id, userID int64) (PostDetail, erro
 		a := &at.Asset
 		if err := rows.Scan(&a.ID, &a.Kind, &a.StorageKey, &a.PlaybackKey, &a.OriginalFilename, &a.ContentType,
 			&a.SizeBytes, &a.Status, &a.Error, &a.DurationSeconds, &a.Width, &a.Height, &a.PosterAssetID, &a.CreatedAt,
-			&at.Caption, &at.Position); err != nil {
+			&a.Host, &a.ExternalID, &at.Caption, &at.Position); err != nil {
 			rows.Close()
 			return p, err
 		}

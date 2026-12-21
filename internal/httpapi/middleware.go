@@ -120,17 +120,26 @@ func noStore(next http.Handler) http.Handler {
 	})
 }
 
-func securityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		h.Set("Content-Security-Policy",
-			"default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "+
-				"style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; "+
-				"frame-ancestors 'self'; base-uri 'self'; form-action 'self'")
-		next.ServeHTTP(w, r)
-	})
+// securityHeaders sets the CSP and related headers. extra lists additional
+// origins the browser may load media from and connect to (the video host's
+// CDN and upload endpoint).
+func securityHeaders(extra []string) func(http.Handler) http.Handler {
+	src := ""
+	for _, o := range extra {
+		src += " " + o
+	}
+	csp := "default-src 'self'; img-src 'self' data: blob:" + src + "; media-src 'self' blob:" + src + "; " +
+		"style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'" + src + "; " +
+		"frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := w.Header()
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			h.Set("Content-Security-Policy", csp)
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func (s *Server) recoverer(next http.Handler) http.Handler {

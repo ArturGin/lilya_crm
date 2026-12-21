@@ -36,7 +36,11 @@ func (s *Server) Handler() http.Handler {
 	r.Use(middleware.RequestID)
 	r.Use(s.recoverer)
 	r.Use(s.requestLogger)
-	r.Use(securityHeaders)
+	var origins []string
+	if s.Pipeline.Video != nil {
+		origins = s.Pipeline.Video.Origins()
+	}
+	r.Use(securityHeaders(origins))
 
 	r.Get("/healthz", s.health)
 
@@ -72,6 +76,8 @@ func (s *Server) Handler() http.Handler {
 			r.Patch("/posts/{id}", s.adminUpdatePost)
 			r.Delete("/posts/{id}", s.adminDeletePost)
 			r.Post("/posts/{id}/video", s.adminUploadVideo)
+			r.Post("/posts/{id}/video/uploads", s.adminCreateVideoUpload)
+			r.Post("/posts/{id}/video/uploads/{assetId}/complete", s.adminCompleteVideoUpload)
 			r.Post("/posts/{id}/images", s.adminUploadImage)
 			r.Delete("/posts/{id}/images/{assetId}", s.adminDeleteImage)
 			r.Put("/posts/{id}/tags", s.adminSetTags)
@@ -105,6 +111,8 @@ func (s *Server) publicConfig(w http.ResponseWriter, r *http.Request) {
 		"analysis_enabled": s.Pipeline.Analysis.Enabled(),
 		"content_language": s.Cfg.AnalysisLanguage,
 		"max_video_bytes":  s.Cfg.MaxVideoBytes,
-		"max_image_bytes":  s.Cfg.MaxImageBytes,
+		// "direct": the browser uploads to the video host (TUS); "server": multipart to /video.
+		"video_upload":    map[bool]string{true: "direct", false: "server"}[s.Pipeline.Video != nil],
+		"max_image_bytes": s.Cfg.MaxImageBytes,
 	})
 }
