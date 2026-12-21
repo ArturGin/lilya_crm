@@ -1,0 +1,91 @@
+# Integration guard: when a pull request touches owner-reviewed paths
+# (.github/CODEOWNERS), comment on it mentioning the owners and require the
+# "Integration changes" section of the PR description to be filled in.
+#
+# Security: runs on pull_request_target (so it can comment on PRs from
+# forks) but never checks out or runs the PR's code. It only reads the list
+# of changed files and the PR description through the API, and reads
+# CODEOWNERS from the base branch.
+name: integration guard
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const { owner, repo } = context.repo;
+
+            // CODEOWNERS from the base branch (the PR cannot change its own rules).
+            const { data: file } = await github.rest.repos.getContent({
+              owner, repo, path: '.github/CODEOWNERS', ref: pr.base.sha,
+            });
+            const rules = Buffer.from(file.content, 'base64').toString('utf8')
+              .split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))
+              .map(l => { const [pattern, ...owners] = l.split(/\s+/); return { pattern, owners }; });
+            // Patterns in this repo are anchored paths: "/dir/" (prefix) or "/file" (exact).
+            const match = (p, path) => {
+              const rel = p.replace(/^\//, '');
+              return rel.endsWith('/') ? path.startsWith(rel) : path === rel;
+            };
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner, repo, pull_number: pr.number, per_page: 100,
+            });
+            const touched = [];
+            const owners = new Set();
+            for (const f of files) {
+              for (const path of [f.filename, f.previous_filename].filter(Boolean)) {
+                const hit = rules.filter(r => match(r.pattern, path)).pop(); // last match wins, like GitHub
+                if (hit) { touched.push(path); hit.owners.forEach(o => owners.add(o)); }
+              }
+            }
+
+            const marker = '<!-- integration-guard -->';
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number: pr.number, per_page: 100,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+
+            if (touched.length === 0) {
+              if (existing) await github.rest.issues.deleteComment({ owner, repo, comment_id: existing.id });
+              core.info('No owner-reviewed paths changed.');
+              return;
+            }
+
+            const body = pr.body || '';
+            const section = (body.split(/^##\s+Integration changes\s*$/m)[1] || '').split(/^##\s/m)[0]
+              .replace(/<!--[\s\S]*?-->/g, '').trim();
+            const explained = section !== '' && !/^none\.?$/i.test(section);
+
+            // Don't ping the author about their own PR.
+            const mention = [...owners].filter(o => o.toLowerCase() !== '@' + pr.user.login.toLowerCase()).join(' ');
+            const unique = [...new Set(touched)];
+            const text = [
+              marker,
+              `${mention ? mention + ' this' : 'This'} PR changes owner-reviewed paths (integrations, security, config, dependencies or deploy):`,
+              '',
+              ...unique.slice(0, 50).map(p => `- \`${p}\``),
+              unique.length > 50 ? `- …and ${unique.length - 50} more` : null,
+              '',
+              explained
+                ? 'The **Integration changes** section of the description explains them. ✅'
+                : '⚠️ Please describe these changes and why they were needed in the **Integration changes** section of the PR description. This check passes once it is filled in.',
+            ].filter(l => l !== null).join('\n');
+
+            if (existing) {
+              if (existing.body !== text) await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body: text });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: text });
+            }
+            if (!explained) core.setFailed('Owner-reviewed paths changed: fill in "Integration changes" in the PR description.');

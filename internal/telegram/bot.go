@@ -63,7 +63,7 @@ const (
 var _ pipeline.Notifier = (*Bot)(nil)
 
 // cloud reports whether the public Bot API (20 MB download limit) is used.
-func (b *Bot) cloud() bool { return strings.Contains(b.Client.base(), "api.telegram.org") }
+func (b *Bot) cloud() bool { return b.Client.IsCloud() }
 
 func (b *Bot) tr(ru, en string) string {
 	if b.Lang == "en" {
@@ -90,12 +90,12 @@ func (b *Bot) Run(ctx context.Context) {
 		if err == nil {
 			break
 		}
-		b.Log.Error("telegram bot cannot connect, retrying in 30s", "api", b.Client.base(), "err", err)
+		b.Log.Error("telegram bot cannot connect, retrying in 30s", "api", b.Client.API(), "err", err)
 		if !sleep(ctx, 30*time.Second) {
 			return
 		}
 	}
-	b.Log.Info("telegram bot started", "username", "@"+me.Username, "api", b.Client.base(),
+	b.Log.Info("telegram bot started", "username", "@"+me.Username, "api", b.Client.API(),
 		"max_download_mb", map[bool]string{true: "20 (public Bot API)", false: "unlimited (local Bot API server)"}[b.cloud()])
 	if !linkable(b.PublicURL) {
 		b.Log.Warn("PUBLIC_URL is not a public domain, so Telegram won't make post links clickable; messages show the address as text",

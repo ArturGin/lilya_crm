@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { api, ApiError, mediaUrl, type AnalysisResult, type Completion, type PostDetail } from "../api";
 import { useApp } from "../app-state";
 import { TagChips } from "../components/TagChips";
+import { VideoPlayer } from "../components/VideoPlayer";
 import { useI18n, type MsgKey } from "../i18n";
 import { formatClock, formatDate, formatMinutes } from "../util";
 
@@ -99,14 +100,7 @@ function VideoBlock({ post, videoRef }: { post: PostDetail; videoRef: React.RefO
   if (v.status === "ready") {
     return (
       <div className="video-wrap">
-        <video
-          ref={videoRef}
-          controls
-          playsInline
-          preload="metadata"
-          poster={v.poster_asset_id ? mediaUrl(v.poster_asset_id) : undefined}
-          src={mediaUrl(v.id)}
-        />
+        <VideoPlayer video={v} videoRef={videoRef} />
       </div>
     );
   }

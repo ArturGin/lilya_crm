@@ -1,0 +1,12 @@
+# Pulls and deploys a new app image if CI published one (see deploy/update.sh).
+# Install: see "Deploy" in README.md.
+[Unit]
+Description=Deploy the latest lilya app image
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/lilya
+ExecStart=/opt/lilya/deploy/update.sh

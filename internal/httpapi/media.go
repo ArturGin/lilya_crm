@@ -47,6 +47,11 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "not_ready", "video is still processing")
 			return
 		}
+		if pb := s.playback(asset); pb != nil { // hosted: send the client to the CDN
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, pb.HLS, http.StatusFound)
+			return
+		}
 		key, ctype = *asset.PlaybackKey, "video/mp4"
 	}
 

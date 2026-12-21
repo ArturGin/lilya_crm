@@ -1,11 +1,17 @@
-// Package telegram is the admin Telegram bot: it notifies linked admins when
-// uploads are processed and analysed, and accepts videos sent to it.
+// Package telegram is a minimal client for the Telegram Bot API
+// (https://core.telegram.org/bots/api): long polling, messages and file
+// downloads. The bot's behaviour (login, commands, uploads, notifications)
+// lives in internal/telegram; this package only talks to Telegram.
 //
 // The public Bot API (api.telegram.org) lets bots download files of at most
 // 20 MB. For real practice videos run a local Bot API server
 // (github.com/tdlib/telegram-bot-api with --local) and point TELEGRAM_API_URL
 // at it: it downloads files of any size Telegram allows (2 GB, 4 GB with
 // Premium) and returns them as paths on a shared disk.
+//
+// INTEGRATION BOUNDARY — owner-reviewed (see AGENTS.md). Changes are
+// allowed, but GitHub automatically requests review from the owner, and the
+// PR description must explain them.
 package telegram
 
 import (
@@ -83,6 +89,13 @@ type File struct {
 	FileSize int64  `json:"file_size"`
 	FilePath string `json:"file_path"`
 }
+
+// API returns the Bot API base URL in use (without the token).
+func (c *Client) API() string { return c.base() }
+
+// IsCloud reports whether the client talks to Telegram's public Bot API
+// (20 MB download limit) rather than a local Bot API server.
+func (c *Client) IsCloud() bool { return strings.Contains(c.base(), "api.telegram.org") }
 
 func (c *Client) base() string {
 	if c.BaseURL == "" {

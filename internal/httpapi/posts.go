@@ -109,6 +109,7 @@ func (s *Server) getPost(w http.ResponseWriter, r *http.Request) {
 	if !u.IsAdmin() {
 		redactForMember(&p)
 	}
+	s.addPlayback(&p)
 	writeJSON(w, http.StatusOK, p)
 }
 

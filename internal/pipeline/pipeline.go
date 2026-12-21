@@ -1,5 +1,9 @@
 // Package pipeline implements the background steps of a video's life:
 // upload → process (probe, make web-playable, poster) → analyse → tag.
+//
+// Two modes: with a video host configured (Pipeline.Video, see hosted.go) the
+// host encodes and streams videos; without one (local development) ffmpeg
+// makes them web-playable and the server streams them from disk.
 package pipeline
 
 import (
@@ -19,6 +23,7 @@ import (
 	"github.com/lilya/practice/internal/media"
 	"github.com/lilya/practice/internal/storage"
 	"github.com/lilya/practice/internal/store"
+	"github.com/lilya/practice/internal/videohost"
 	"github.com/lilya/practice/internal/worker"
 )
 
@@ -44,12 +49,14 @@ type Pipeline struct {
 	Log      *slog.Logger
 	TempDir  string
 	Lang     string
-	Notify   Notifier // optional
+	Notify   Notifier       // optional
+	Video    videohost.Host // optional external video host; nil = local mode
 }
 
 func (p *Pipeline) Register() {
 	p.Worker.Register(JobProcessVideo, processHandler{p})
 	p.Worker.Register(JobAnalyzeVideo, analyzeHandler{p})
+	p.Worker.Register(JobSyncVideo, syncHandler{p})
 }
 
 // ErrAnalysisDisabled is returned by StartAnalysis when no step is configured.
@@ -120,6 +127,9 @@ func (h processHandler) Handle(ctx context.Context, raw json.RawMessage) error {
 	start := time.Now()
 	if err := p.Store.SetAssetStatus(ctx, asset.ID, store.AssetProcessing, nil); err != nil {
 		return err
+	}
+	if p.Video != nil {
+		return p.uploadToHost(ctx, log, asset)
 	}
 
 	src, release, err := p.Storage.LocalPath(ctx, asset.StorageKey)
@@ -193,15 +203,20 @@ func (h processHandler) Handle(ctx context.Context, raw json.RawMessage) error {
 	}); err != nil {
 		return err
 	}
+	return p.videoReady(ctx, log, asset, int(math.Round(probe.DurationSeconds)), probe.Width, probe.Height, time.Since(start))
+}
+
+// videoReady runs after a video became playable (locally or on the host):
+// drop the old poster, queue analysis for every post using it, notify.
+func (p *Pipeline) videoReady(ctx context.Context, log *slog.Logger, asset store.Asset, duration, width, height int, took time.Duration) error {
 	if asset.PosterAssetID != nil { // re-processing: drop the previous poster
 		p.deleteAssets(ctx, []int64{*asset.PosterAssetID})
 	}
-
 	postIDs, err := p.Store.PostIDsByVideo(ctx, asset.ID)
 	if err != nil {
 		return err
 	}
-	log.Info("video ready", "post_ids", postIDs, "took", time.Since(start).Round(time.Second).String())
+	log.Info("video ready", "post_ids", postIDs, "took", took.Round(time.Second).String())
 	queued := false
 	for _, postID := range postIDs {
 		_, err := p.StartAnalysis(ctx, postID, asset.ID, nil)
@@ -211,7 +226,7 @@ func (h processHandler) Handle(ctx context.Context, raw json.RawMessage) error {
 		queued = queued || err == nil
 	}
 	notice := VideoNotice{AssetID: asset.ID, PostIDs: postIDs, OK: true, AnalysisQueued: queued,
-		DurationSeconds: int(math.Round(probe.DurationSeconds)), Width: probe.Width, Height: probe.Height}
+		DurationSeconds: duration, Width: width, Height: height}
 	p.notify(func(ctx context.Context, n Notifier) { n.VideoProcessed(ctx, notice) })
 	return nil
 }
@@ -238,6 +253,17 @@ func (p *Pipeline) deleteAssets(ctx context.Context, ids []int64) {
 		return
 	}
 	for _, a := range deleted {
+		if host, id, ok := a.HostedID(); ok {
+			if p.Video == nil || p.Video.Name() != host {
+				p.Log.Warn("cannot delete hosted video: host not configured", "asset_id", a.ID, "host", host, "video_id", id)
+			} else if err := p.Video.Delete(ctx, id); err != nil {
+				p.Log.Warn("delete hosted video", "asset_id", a.ID, "video_id", id, "err", err)
+			}
+			if !strings.HasPrefix(a.StorageKey, "host:") { // uploaded via our server: local original may remain
+				_ = p.Storage.Delete(ctx, a.StorageKey)
+			}
+			continue
+		}
 		keys := []string{a.StorageKey}
 		if a.PlaybackKey != nil {
 			keys = append(keys, *a.PlaybackKey)
@@ -295,12 +321,21 @@ func (h analyzeHandler) Handle(ctx context.Context, raw json.RawMessage) error {
 		return err
 	}
 
-	src, release, err := p.Storage.LocalPath(ctx, *asset.PlaybackKey)
+	log := p.Log.With("analysis_id", a.ID, "post_id", post.ID, "asset_id", asset.ID)
+	var src string
+	var release func()
+	if _, id, hosted := asset.HostedID(); hosted {
+		src, release, err = p.fetchHosted(ctx, log, id)
+	} else {
+		src, release, err = p.Storage.LocalPath(ctx, *asset.PlaybackKey)
+		if err != nil {
+			err = permanent(err)
+		}
+	}
 	if err != nil {
-		return permanent(err)
+		return err
 	}
 	defer release()
-	log := p.Log.With("analysis_id", a.ID, "post_id", post.ID, "asset_id", asset.ID)
 	start := time.Now()
 	log.Info("analysis started", "steps", stepLabel(steps), "path", src,
 		"duration", fmtDur(float64(*asset.DurationSeconds)))

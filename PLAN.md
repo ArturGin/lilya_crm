@@ -3,14 +3,18 @@
 ## What v1 does
 
 - **Admin** creates a *post* (title + text), uploads a practice video and optional images, and publishes it.
-- The server **processes** the video in the background: probe → web-playable MP4 (H.264/AAC, faststart; remux if
-  already compatible, otherwise transcode) → poster frame.
+- The video goes to **Bunny Stream** (browser → Bunny over TUS, or server → Bunny for Telegram uploads), which encodes
+  it and streams HLS through its CDN with signed, expiring URLs. The server waits for encoding and keeps the
+  thumbnail as the poster. Without Bunny (development), the server **processes** the video itself: probe →
+  web-playable MP4 (H.264/AAC, faststart; remux if already compatible, otherwise transcode) → poster frame.
 - The server then **analyses** the video through a pipeline of pluggable steps:
-  1. `transcribe`: the audio goes to any OpenAI-compatible Whisper API (self-hosted faster-whisper, OpenAI or
-     Groq) and comes back as a timestamped transcript, cached per video and full-text searchable.
+  1. `transcribe`: the audio goes to an audio-capable model through OpenRouter (default Gemini Flash-Lite; any
+     OpenAI-compatible Whisper API also works) and comes back as a timestamped transcript, cached per video and
+     full-text searchable.
   2. `keywords`: the transcript is matched against the RU/EN/Sanskrit pose dictionary, producing poses (with
      timestamps), focus and body areas. Free and deterministic.
-  3. `claude`: Claude reads the transcript and looks at sampled frames, verifies the earlier findings, and writes
+  3. `tagging`: a multimodal LLM (default Claude Haiku through OpenRouter) reads the transcript and looks at
+     sampled frames, verifies the earlier findings, and writes
      the summary, practice type, level, intensity, **focus** (e.g. hip opening, chest opening, backbends),
      **body areas** (e.g. hips / ТБС, thoracic spine), **poses**, props and cautions.
 
@@ -27,10 +31,10 @@
 |---|---|---|
 | Backend | Go (single binary: API + worker + embedded web UI) | Simple to deploy, good at streaming large files, low memory. |
 | DB | PostgreSQL | Relational data + full-text search + JSONB + a job queue (`SKIP LOCKED`), so no Redis or Elastic needed yet. |
-| Video | ffmpeg / ffprobe | Standard tooling. |
-| Analysis | Step pipeline: Whisper (OpenAI-compatible API; self-hosted [speaches](https://speaches.ai) in compose) + pose dictionary + Claude (`claude-opus-5-5`, official Go SDK, structured outputs) | Speech gives pose names and intent, frames show what is actually practised, and the dictionary keeps tags consistent. |
+| Video | Bunny Stream (storage, encoding, HLS CDN, token-signed URLs); ffmpeg for frames, audio and local mode | Members-only playback with expiring links, adaptive streaming, cheap storage and egress. YouTube was rejected: its terms forbid charging to watch embedded videos. |
+| Analysis | Step pipeline: transcription + pose dictionary + LLM tagging. Both AI steps go through [OpenRouter](https://openrouter.ai) (one key and bill; Gemini Flash-Lite for audio, `anthropic/claude-haiku-5.5` for tagging, structured outputs) | Speech gives pose names and intent, frames show what is actually practised, and the dictionary keeps tags consistent. Claude has no audio input, so transcription uses an audio model; OpenRouter makes both one provider. |
 | Web | React + TypeScript + Vite SPA | Runs as-is in a Telegram Mini App webview later. |
-| Deploy | Docker Compose: app + Postgres + Caddy (automatic TLS) | One VPS is enough for now. |
+| Deploy | One VPS with Docker Compose (app + Postgres + Caddy). CI publishes an image to GHCR on every merge; a systemd timer on the server pulls it, health-checks and rolls back | Contributors' merges deploy themselves, and GitHub never gets access to the server. |
 
 ## Decisions that leave room for later
 
@@ -42,13 +46,18 @@
 - **Storage is an interface** (`internal/storage`). The DB only stores *keys*, never paths or URLs. To add S3/R2,
   implement `Storage` and `URLSigner`; `/media/{id}` then redirects to signed URLs. To use a video host (Mux,
   Cloudflare Stream, Bunny), store its asset id as the playback key and swap the player source.
+- **Business logic and integrations are separate** (see `AGENTS.md`). External services live in
+  `internal/integrations/` behind the interfaces in `internal/analysis/contracts.go`, are chosen only in
+  `cmd/lilya`, and are owner-reviewed via `CODEOWNERS`. Prompts, schemas and vocabularies stay in the business zone,
+  so contributors can improve the AI's output without touching provider code. Offline fakes
+  (`TRANSCRIBE_PROVIDER=fake`, `TAG_PROVIDER=fake`) let anyone run the full pipeline without keys.
 - **Analysis is a pipeline of `Step`s** (`internal/analysis/step.go`). A step declares what it uses and produces,
   and returns a result fragment that is either merged in (union) or refines everything found so far (refine).
   Steps that fail permanently are recorded and the run continues. Transient failures retry the job, and cached
   transcripts make retries cheap. Planned steps such as a pose-estimation model (MediaPipe/YOLO-pose on frames), a
   different LLM or a human-review import only need the interface implemented plus one line in `buildAnalysis`.
 - **The pose dictionary is shared** (`internal/analysis/poses.go`): canonical slugs, RU/EN/Sanskrit names, match
-  patterns, and the areas and focus each pose targets. The keyword step matches against it, Claude is asked to use
+  patterns, and the areas and focus each pose targets. The keyword step matches against it, the tagging model is asked to use
   its slugs, aliases are mapped onto it, and the transcription prompt uses it to spell asana names.
 - **Controlled vocabularies** for focus, body areas and levels keep filters consistent. Poses are open-ended, but
   the model is asked for canonical English slugs so the same pose matches across videos. New vocabulary terms are
@@ -61,26 +70,25 @@
 
 ## Roadmap (suggested order)
 
-1. ~~Audio transcript in the analysis~~ (done: `transcribe` + `keywords` steps; Claude reads the transcript).
+1. ~~Audio transcript in the analysis~~ (done: `transcribe` + `keywords` steps; the tagging model reads the transcript).
    Next: grow the pose dictionary from real transcripts, and show members the transcript or chapters ("pigeon at
    12:30").
 2. **Password reset by email** (needs an SMTP or transactional email provider). Until then, admins reset passwords
    with `lilya set-password`.
 3. **Collections / programs**: grouping practices into series and courses, with ordering.
-4. **Payments and access** (entitlements per user, per collection): Stripe / ЮKassa / Telegram Payments.
+4. **Payments and access** (entitlements per user, per collection): Stripe / Telegram Payments.
 5. **Telegram bot + Mini App**: Telegram auth endpoint; the bot sends new-practice notifications and deep links.
 6. **Goals and checklists**: "5 practices this week", built on `post_completions`.
-7. **Video pipeline upgrades**: HLS / adaptive bitrate, S3 + CDN, or a managed video host; countdown overlay and
-   branded intro (Lilya's template idea) as an optional ffmpeg step.
+7. **Video pipeline upgrades**: ~~HLS / adaptive bitrate via a managed video host~~ (done: Bunny Stream). Next:
+   clean up direct uploads that were never completed; countdown overlay and branded intro (Lilya's template idea).
 8. **Ops**: Postgres backups (`pg_dump` cron or managed DB), error reporting, metrics.
 
 ## Known limitations
 
 - The keyword step is literal. It can't tell "do pigeon" from "no pigeon today", and it misses poses that are shown
-  but never named. Claude refines its output when the Claude step is enabled.
-- Self-hosted Whisper on CPU is slow: faster-whisper-small took 43–74 s for 50 s of audio in local tests, so a
-  one-hour class may take an hour or more on a small VPS. Use `faster-whisper-base`, a GPU, or a hosted API (OpenAI
-  or Groq) if that's too slow.
+  but never named. The `tagging` step refines its output.
+- LLM transcription gives approximate timestamps (usually within a few seconds), so pose jump links can land
+  slightly early or late. Set `TRANSCRIBE_PROVIDER=whisper` with a Whisper API (e.g. Groq) for precise timestamps.
 
 - The login rate limiter is in-memory, which is fine for a single instance. Move it to Postgres or Redis before
   running more than one instance.
@@ -88,5 +96,7 @@
   video or analysis row can stay in `processing` / `running` status. Re-upload the video or re-run the analysis to
   fix it.
 - Full-text search uses the `russian` text-search config. English words are matched by prefix, without stemming.
-- Video is served from the app server's disk via HTTP range requests, which is fine for a small audience. Move to
-  S3 + CDN (or a video host) as traffic grows.
+- Direct uploads that are started but never completed leave an unattached asset row and an empty Bunny video.
+  They are harmless, but nothing cleans them up yet.
+- Signed playback URLs last 6 hours. A member who keeps a page open longer has to reload it to keep watching.
+- Videos uploaded before Bunny was configured stay on the server's disk and are still served from there.

@@ -37,27 +37,42 @@ type Config struct {
 	AnalysisSteps    []string
 	AnalysisLanguage string
 
-	// Step "transcribe": OpenAI-compatible speech-to-text.
-	TranscribeEnabled        bool
+	// OpenRouter (https://openrouter.ai): one key for every AI model.
+	OpenRouterAPIKey string
+
+	// Step "transcribe": speech-to-text.
+	// TranscribeProvider: "openrouter" (an audio-capable LLM), "whisper"
+	// (any OpenAI-compatible /audio/transcriptions endpoint), "fake" (canned
+	// text, for development) or "" (step off).
 	TranscribeProvider       string
-	TranscribeBaseURL        string
-	TranscribeAPIKey         string
+	TranscribeBaseURL        string // whisper only
+	TranscribeAPIKey         string // whisper only
 	TranscribeModel          string
 	TranscribeLanguage       string
-	TranscribeResponseFormat string
+	TranscribeResponseFormat string // whisper only
 	TranscribeChunkSeconds   int
 	TranscribePrompt         string
 
 	// Step "keywords": built-in dictionary matching on the transcript.
 	KeywordsEnabled bool
 
-	// Step "claude": synthesis with Claude.
-	ClaudeEnabled    bool
-	ClaudeModel      string
-	ClaudeEffort     string
-	ClaudeInputs     []string // "transcript", "frames"
-	ClaudeMaxFrames  int
-	ClaudeFrameWidth int
+	// Step "tagging": a multimodal LLM writes the final analysis.
+	// TagProvider: "openrouter", "fake" (deterministic tags, for
+	// development) or "" (step off).
+	TagProvider   string
+	TagModel      string
+	TagEffort     string   // reasoning effort; "" = model default
+	TagInputs     []string // "transcript", "frames"
+	TagMaxFrames  int
+	TagFrameWidth int
+
+	// Video hosting. VideoHost "bunny" stores, encodes and streams videos on
+	// Bunny Stream; "local" keeps them on this server (development).
+	VideoHost      string
+	BunnyLibraryID string
+	BunnyAPIKey    string
+	BunnyCDNHost   string // e.g. vz-1234abcd-567.b-cdn.net
+	BunnyTokenKey  string // CDN token authentication key ("" = unsigned URLs)
 
 	// Admin Telegram bot (notifications + video uploads). Off without a token.
 	TelegramBotToken string
@@ -84,21 +99,30 @@ func Load() (Config, error) {
 		AnalysisSteps:     list(env("ANALYSIS_STEPS", "")),
 		AnalysisLanguage:  env("ANALYSIS_LANGUAGE", "ru"),
 
+		OpenRouterAPIKey: env("OPENROUTER_API_KEY", ""),
+
+		TranscribeProvider:       strings.ToLower(env("TRANSCRIBE_PROVIDER", "")),
 		TranscribeBaseURL:        strings.TrimRight(env("TRANSCRIBE_BASE_URL", ""), "/"),
 		TranscribeAPIKey:         env("TRANSCRIBE_API_KEY", ""),
-		TranscribeModel:          env("TRANSCRIBE_MODEL", "whisper-1"),
-		TranscribeProvider:       env("TRANSCRIBE_PROVIDER", ""),
+		TranscribeModel:          env("TRANSCRIBE_MODEL", ""),
 		TranscribeResponseFormat: env("TRANSCRIBE_RESPONSE_FORMAT", "verbose_json"),
 		TranscribeChunkSeconds:   int(envInt64("TRANSCRIBE_CHUNK_SECONDS", 1200)),
 		TranscribePrompt:         env("TRANSCRIBE_PROMPT", ""),
 
 		KeywordsEnabled: envBool("KEYWORDS_ENABLED", true),
 
-		ClaudeModel:      env("CLAUDE_MODEL", "claude-opus-5-5"),
-		ClaudeEffort:     env("CLAUDE_EFFORT", "high"),
-		ClaudeInputs:     list(env("CLAUDE_INPUTS", "transcript,frames")),
-		ClaudeMaxFrames:  int(envInt64("CLAUDE_MAX_FRAMES", 90)),
-		ClaudeFrameWidth: int(envInt64("CLAUDE_FRAME_WIDTH", 768)),
+		TagProvider:   strings.ToLower(env("TAG_PROVIDER", "")),
+		TagModel:      env("TAG_MODEL", ""),
+		TagEffort:     env("TAG_EFFORT", ""),
+		TagInputs:     list(env("TAG_INPUTS", "transcript,frames")),
+		TagMaxFrames:  int(envInt64("TAG_MAX_FRAMES", 90)),
+		TagFrameWidth: int(envInt64("TAG_FRAME_WIDTH", 768)),
+
+		VideoHost:      strings.ToLower(env("VIDEO_HOST", "")),
+		BunnyLibraryID: env("BUNNY_LIBRARY_ID", ""),
+		BunnyAPIKey:    env("BUNNY_API_KEY", ""),
+		BunnyCDNHost:   strings.TrimSuffix(strings.TrimPrefix(env("BUNNY_CDN_HOST", ""), "https://"), "/"),
+		BunnyTokenKey:  env("BUNNY_TOKEN_KEY", ""),
 
 		TelegramBotToken: env("TELEGRAM_BOT_TOKEN", ""),
 		TelegramAPIURL:   strings.TrimRight(env("TELEGRAM_API_URL", "https://api.telegram.org"), "/"),
@@ -107,18 +131,32 @@ func Load() (Config, error) {
 	if c.TranscribeLanguage == "auto" {
 		c.TranscribeLanguage = ""
 	}
-	// Transcription is on when an endpoint or key is configured; with only a
-	// key, OpenAI is assumed.
-	if c.TranscribeBaseURL == "" && c.TranscribeAPIKey != "" {
-		c.TranscribeBaseURL = "https://api.openai.com/v1"
-	}
-	c.TranscribeEnabled = envBool("TRANSCRIBE_ENABLED", c.TranscribeBaseURL != "")
+	// Providers default to OpenRouter when its key is set; a Whisper endpoint
+	// (TRANSCRIBE_BASE_URL) selects the whisper transcriber.
 	if c.TranscribeProvider == "" {
-		c.TranscribeProvider = providerFromURL(c.TranscribeBaseURL)
+		switch {
+		case c.TranscribeBaseURL != "":
+			c.TranscribeProvider = "whisper"
+		case c.OpenRouterAPIKey != "":
+			c.TranscribeProvider = "openrouter"
+		}
 	}
-	// Claude is on whenever an Anthropic credential is configured.
-	hasKey := os.Getenv("ANTHROPIC_API_KEY") != "" || os.Getenv("ANTHROPIC_AUTH_TOKEN") != ""
-	c.ClaudeEnabled = envBool("CLAUDE_ENABLED", hasKey)
+	if c.TagProvider == "" && c.OpenRouterAPIKey != "" {
+		c.TagProvider = "openrouter"
+	}
+	if c.TranscribeProvider == "none" {
+		c.TranscribeProvider = ""
+	}
+	if c.TagProvider == "none" {
+		c.TagProvider = ""
+	}
+
+	if c.VideoHost == "" {
+		c.VideoHost = "local"
+		if c.BunnyLibraryID != "" {
+			c.VideoHost = "bunny"
+		}
+	}
 
 	if c.DatabaseURL == "" {
 		return c, fmt.Errorf("DATABASE_URL is required")
@@ -126,18 +164,49 @@ func Load() (Config, error) {
 	if c.WorkerConcurrency < 1 {
 		c.WorkerConcurrency = 1
 	}
-	if c.ClaudeMaxFrames < 4 {
-		c.ClaudeMaxFrames = 4
+	if c.TagMaxFrames < 4 {
+		c.TagMaxFrames = 4
 	}
-	switch c.ClaudeEffort {
-	case "low", "medium", "high", "xhigh", "max":
-	default:
-		return c, fmt.Errorf("CLAUDE_EFFORT must be one of low|medium|high|xhigh|max")
-	}
-	for _, in := range c.ClaudeInputs {
-		if in != "transcript" && in != "frames" {
-			return c, fmt.Errorf("CLAUDE_INPUTS: unknown input %q (use transcript, frames)", in)
+	switch c.TranscribeProvider {
+	case "", "fake":
+	case "openrouter":
+		if c.OpenRouterAPIKey == "" {
+			return c, fmt.Errorf("TRANSCRIBE_PROVIDER=openrouter needs OPENROUTER_API_KEY")
 		}
+	case "whisper":
+		if c.TranscribeBaseURL == "" {
+			return c, fmt.Errorf("TRANSCRIBE_PROVIDER=whisper needs TRANSCRIBE_BASE_URL")
+		}
+	default:
+		return c, fmt.Errorf("TRANSCRIBE_PROVIDER must be openrouter|whisper|fake|none")
+	}
+	switch c.TagProvider {
+	case "", "fake":
+	case "openrouter":
+		if c.OpenRouterAPIKey == "" {
+			return c, fmt.Errorf("TAG_PROVIDER=openrouter needs OPENROUTER_API_KEY")
+		}
+	default:
+		return c, fmt.Errorf("TAG_PROVIDER must be openrouter|fake|none")
+	}
+	switch c.TagEffort {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+	default:
+		return c, fmt.Errorf("TAG_EFFORT must be one of none|minimal|low|medium|high|xhigh|max")
+	}
+	for _, in := range c.TagInputs {
+		if in != "transcript" && in != "frames" {
+			return c, fmt.Errorf("TAG_INPUTS: unknown input %q (use transcript, frames)", in)
+		}
+	}
+	switch c.VideoHost {
+	case "local":
+	case "bunny":
+		if c.BunnyLibraryID == "" || c.BunnyAPIKey == "" || c.BunnyCDNHost == "" {
+			return c, fmt.Errorf("VIDEO_HOST=bunny needs BUNNY_LIBRARY_ID, BUNNY_API_KEY and BUNNY_CDN_HOST")
+		}
+	default:
+		return c, fmt.Errorf("VIDEO_HOST must be bunny or local")
 	}
 	if c.AnalysisLanguage != "ru" && c.AnalysisLanguage != "en" {
 		return c, fmt.Errorf("ANALYSIS_LANGUAGE must be ru or en")
@@ -196,19 +265,6 @@ func list(v string) []string {
 		}
 	}
 	return out
-}
-
-func providerFromURL(u string) string {
-	switch {
-	case u == "":
-		return ""
-	case strings.Contains(u, "api.openai.com"):
-		return "openai"
-	case strings.Contains(u, "groq.com"):
-		return "groq"
-	default:
-		return "whisper-server"
-	}
 }
 
 // Has reports whether v is in list.

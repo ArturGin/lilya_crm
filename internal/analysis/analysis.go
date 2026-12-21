@@ -5,6 +5,11 @@
 // speech transcription, keyword matching, an LLM, a pose-estimation model,
 // ... — contributes a fragment of Result; fragments are merged and every step
 // is recorded with its status, provider/model, cost and output.
+//
+// This package is business logic: what to analyse, the prompts and output
+// schema (prompts.go), vocabularies and merge rules. It never calls external
+// services directly. It uses the interfaces in contracts.go, which are
+// implemented under internal/integrations and wired up in cmd/lilya.
 package analysis
 
 import (
@@ -57,6 +62,8 @@ type Frame struct {
 type Usage struct {
 	InputTokens  int `json:"input_tokens,omitempty"`
 	OutputTokens int `json:"output_tokens,omitempty"`
+	// CostUSD is what the provider billed for the call, when it reports it.
+	CostUSD float64 `json:"cost_usd,omitempty"`
 }
 
 // ErrPermanent marks failures that retrying will not fix (bad credentials,

@@ -78,6 +78,16 @@ func (s *Store) FailJob(ctx context.Context, id int64, msg string, retryAt *time
 	return err
 }
 
+// RescheduleJob puts a running job back in the queue to run again at runAt
+// without counting the run as an attempt (used for polling).
+func (s *Store) RescheduleJob(ctx context.Context, id int64, runAt time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE jobs SET status = 'queued', run_at = $2, attempts = greatest(attempts - 1, 0), locked_until = NULL,
+		                last_error = NULL, updated_at = now()
+		WHERE id = $1`, id, runAt)
+	return err
+}
+
 // ReapStuckJobs fails jobs whose lease expired after their last attempt.
 func (s *Store) ReapStuckJobs(ctx context.Context) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `
