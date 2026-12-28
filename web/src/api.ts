@@ -179,6 +179,7 @@ export interface PublicConfig {
   allow_signup: boolean;
   analysis_enabled: boolean;
   content_language: "ru" | "en";
+  /** 0 = no limit (direct uploads). */
   max_video_bytes: number;
   max_image_bytes: number;
   /** "direct": browser uploads videos to the video host; "server": multipart to our API. */

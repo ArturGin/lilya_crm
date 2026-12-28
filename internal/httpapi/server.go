@@ -106,11 +106,16 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) publicConfig(w http.ResponseWriter, r *http.Request) {
+	// The size limit protects our disk; direct uploads bypass it (0 = no limit).
+	maxVideo := s.Cfg.MaxVideoBytes
+	if s.Pipeline.Video != nil {
+		maxVideo = 0
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"allow_signup":     s.Cfg.AllowSignup,
 		"analysis_enabled": s.Pipeline.Analysis.Enabled(),
 		"content_language": s.Cfg.AnalysisLanguage,
-		"max_video_bytes":  s.Cfg.MaxVideoBytes,
+		"max_video_bytes":  maxVideo,
 		// "direct": the browser uploads to the video host (TUS); "server": multipart to /video.
 		"video_upload":    map[bool]string{true: "direct", false: "server"}[s.Pipeline.Video != nil],
 		"max_image_bytes": s.Cfg.MaxImageBytes,

@@ -136,7 +136,7 @@ All settings are environment variables. See `.env.example`. The main ones:
 | `BUNNY_LIBRARY_ID` / `BUNNY_API_KEY` / `BUNNY_CDN_HOST` | — | enables Bunny Stream video hosting |
 | `BUNNY_TOKEN_KEY` | — | signs playback URLs (strongly recommended) |
 | `VIDEO_HOST` | `bunny` with a library id, else `local` | |
-| `MAX_VIDEO_MB` / `MAX_IMAGE_MB` | `4096` / `20` | |
+| `MAX_VIDEO_MB` / `MAX_IMAGE_MB` | `4096` / `20` | the video limit covers files that pass through this server (Telegram, local mode), not direct uploads to Bunny |
 | `TELEGRAM_BOT_TOKEN` | — | enables the admin Telegram bot |
 | `TELEGRAM_API_URL` | `https://api.telegram.org` | Bot API endpoint; a local server lifts the 20 MB download limit |
 
