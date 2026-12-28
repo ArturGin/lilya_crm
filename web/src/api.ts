@@ -11,6 +11,21 @@ export interface User {
   created_at: string;
 }
 
+export interface Invite {
+  id: number;
+  email: string;
+  role: Role;
+  status: "pending" | "used" | "revoked" | "expired";
+  /** Inviter's email. */
+  created_by: string | null;
+  created_at: string;
+  expires_at: string;
+  used_at: string | null;
+  /** Current email of the account created from the invite. */
+  user_email: string | null;
+  revoked_at: string | null;
+}
+
 export type TagKind = "pose" | "body_area" | "focus" | "level" | "other";
 
 export interface PostTag {
@@ -179,6 +194,7 @@ export interface PublicConfig {
   allow_signup: boolean;
   analysis_enabled: boolean;
   content_language: "ru" | "en";
+  /** 0 = no limit (direct uploads). */
   max_video_bytes: number;
   max_image_bytes: number;
   /** "direct": browser uploads videos to the video host; "server": multipart to our API. */

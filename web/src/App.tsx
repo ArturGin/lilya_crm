@@ -5,6 +5,8 @@ import { useI18n } from "./i18n";
 import AccountPage from "./pages/AccountPage";
 import AdminPostEditPage from "./pages/AdminPostEditPage";
 import AdminPostsPage from "./pages/AdminPostsPage";
+import InvitePage from "./pages/InvitePage";
+import MembersPage from "./pages/MembersPage";
 import LibraryPage from "./pages/LibraryPage";
 import { LoginPage, RegisterPage } from "./pages/AuthPages";
 import PostPage from "./pages/PostPage";
@@ -36,6 +38,7 @@ function Header() {
             </NavLink>
           )}
           {user?.role === "admin" && <NavLink to="/admin">{t("admin")}</NavLink>}
+          {user?.role === "admin" && <NavLink to="/members">{t("members")}</NavLink>}
           {user && <NavLink to="/account">{t("account")}</NavLink>}
           <button className="link-button" onClick={() => setLang(lang === "ru" ? "en" : "ru")}>
             {t("language")}
@@ -54,6 +57,7 @@ export default function App() {
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
+          <Route path="/invite" element={<InvitePage />} />
           <Route
             path="/"
             element={
@@ -91,6 +95,14 @@ export default function App() {
             element={
               <RequireAuth admin>
                 <AdminPostEditPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/members"
+            element={
+              <RequireAuth admin>
+                <MembersPage />
               </RequireAuth>
             }
           />

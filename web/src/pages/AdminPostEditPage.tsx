@@ -171,7 +171,7 @@ function VideoSection({ post, onChange }: { post: PostDetail; onChange: (p: Post
   async function onFile(file: File | undefined) {
     if (!file) return;
     setError("");
-    if (config && file.size > config.max_video_bytes) {
+    if (config && config.max_video_bytes > 0 && file.size > config.max_video_bytes) {
       setError(`${formatBytes(file.size)} > ${formatBytes(config.max_video_bytes)}`);
       return;
     }

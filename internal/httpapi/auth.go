@@ -132,15 +132,25 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user store
 		writeError(w, http.StatusBadRequest, "invalid_client", "client must be web, mobile or telegram")
 		return
 	}
+	resp, ok := s.newSession(w, r, user, client)
+	if ok {
+		writeJSON(w, status, resp)
+	}
+}
+
+// newSession creates a session for user and sets the cookie (web) or puts the
+// token in the response (other clients). On failure it has already written
+// the error response.
+func (s *Server) newSession(w http.ResponseWriter, r *http.Request, user store.User, client string) (authResponse, bool) {
 	token, hash, err := auth.NewToken()
 	if err != nil {
 		s.internalError(w, r, err)
-		return
+		return authResponse{}, false
 	}
 	expires := time.Now().Add(s.Cfg.SessionTTL)
 	if _, err := s.Store.CreateSession(r.Context(), user.ID, hash, client, r.UserAgent(), s.clientIP(r), expires); err != nil {
 		s.internalError(w, r, err)
-		return
+		return authResponse{}, false
 	}
 	resp := authResponse{User: user}
 	if client == "web" {
@@ -157,7 +167,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user store
 	} else {
 		resp.Token = token
 	}
-	writeJSON(w, status, resp)
+	return resp, true
 }
 
 func (s *Server) clearSessionCookie(w http.ResponseWriter) {

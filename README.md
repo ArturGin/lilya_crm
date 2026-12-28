@@ -108,8 +108,9 @@ GitHub never logs in to the server: the server pulls a public image. See [CONTRI
 - Changes to `docker-compose.yml` or `deploy/` are not applied automatically: run
   `git pull && docker compose up -d` on the server after merging them.
 
-Registration is closed by default (`ALLOW_SIGNUP=false`): create members with
-`lilya create-user -email … [-name …]`, or open sign-up.
+Registration is closed by default (`ALLOW_SIGNUP=false`): invite members from **Members** in the web app (a
+one-time link, valid 7 days, to copy or send by email), create them with `lilya create-user -email … [-name …]`, or
+open sign-up. Invite links use `PUBLIC_URL`, so set it to the site's address.
 
 ## Configuration
 
@@ -136,7 +137,7 @@ All settings are environment variables. See `.env.example`. The main ones:
 | `BUNNY_LIBRARY_ID` / `BUNNY_API_KEY` / `BUNNY_CDN_HOST` | — | enables Bunny Stream video hosting |
 | `BUNNY_TOKEN_KEY` | — | signs playback URLs (strongly recommended) |
 | `VIDEO_HOST` | `bunny` with a library id, else `local` | |
-| `MAX_VIDEO_MB` / `MAX_IMAGE_MB` | `4096` / `20` | |
+| `MAX_VIDEO_MB` / `MAX_IMAGE_MB` | `4096` / `20` | the video limit covers files that pass through this server (Telegram, local mode), not direct uploads to Bunny |
 | `TELEGRAM_BOT_TOKEN` | — | enables the admin Telegram bot |
 | `TELEGRAM_API_URL` | `https://api.telegram.org` | Bot API endpoint; a local server lifts the 20 MB download limit |
 
@@ -231,7 +232,10 @@ token must include the `X-Requested-With` header (CSRF protection).
 | POST | `/api/v1/auth/register` | `{email, password, display_name?, client?}` (if sign-up is enabled) |
 | POST | `/api/v1/auth/login` | `{email, password, client?}` (rate-limited) |
 | POST | `/api/v1/auth/logout` | |
+| POST | `/api/v1/auth/invite` | `{token}`: spends an invite, creates the account, signs in (web), returns `{user, password}` with the generated password |
+| POST | `/api/v1/auth/invite/status` | `{token}` → `{email, status}` without spending it |
 | GET | `/api/v1/me` | |
+| PATCH | `/api/v1/me` | `{current_password, email?, new_password?}`; a new password signs out other sessions |
 | POST | `/api/v1/me/password` | `{current_password, new_password}`; signs out other sessions |
 | GET | `/api/v1/config` | public client config |
 | GET | `/api/v1/posts` | `q`, `min_duration`, `max_duration` (seconds), `tag=kind:slug` (repeatable, AND), `done=true\|false`, `limit`, `offset` |
@@ -241,13 +245,16 @@ token must include the `X-Requested-With` header (CSRF protection).
 | GET | `/api/v1/tags` | facets with counts (published posts) |
 | GET | `/api/v1/vocabulary` | focus / body-area / level terms (ru + en) |
 | GET | `/api/v1/media/{id}` | video/image bytes (range requests supported) |
-| | `/api/v1/admin/…` | posts CRUD, `POST posts/{id}/video` and `posts/{id}/images` (multipart, field `file`), `PUT posts/{id}/tags`, `POST posts/{id}/analysis` (`{steps?, retranscribe?}`), `GET posts/{id}/transcript`, `GET analysis/steps`, `GET tags`, `GET users` |
+| | `/api/v1/admin/…` | posts CRUD, `POST posts/{id}/video` and `posts/{id}/images` (multipart, field `file`), `PUT posts/{id}/tags`, `POST posts/{id}/analysis` (`{steps?, retranscribe?}`), `GET posts/{id}/transcript`, `GET analysis/steps`, `GET tags`, `GET users`, `GET/POST invites` (`{email, role?}` → `{invite, url}`), `DELETE invites/{id}` (revoke) |
 
 ## Security notes
 
 - Passwords use argon2id. Session tokens are 256-bit random values, and only their SHA-256 is stored.
 - Login is rate-limited per IP and per email (failed attempts only). Unknown emails take the same time to reject as
   wrong passwords.
+- Invite links are single-use and expire after 7 days; only the token's SHA-256 is stored. The token is in the URL
+  fragment, so it never reaches server logs, and the web app spends it with a POST, so mail scanners that prefetch
+  links can't use it up.
 - Members can only reach media that belongs to published posts. Drafts and their files are admin-only.
 - The CSP, `nosniff` and HSTS (via Caddy) headers are set.
 - Not built yet: password reset by email (admins use `lilya set-password`), and 2FA.

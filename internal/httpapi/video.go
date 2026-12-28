@@ -51,10 +51,7 @@ func (s *Server) adminCreateVideoUpload(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	if in.Size > s.Cfg.MaxVideoBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "file is too large")
-		return
-	}
+	// No MaxVideoBytes check: it protects our disk, and these files never touch it.
 	asset, upload, err := s.Pipeline.CreateDirectUpload(r.Context(), id, &u.ID, in.Filename, in.Size)
 	switch {
 	case errors.Is(err, pipeline.ErrNotHosted):
