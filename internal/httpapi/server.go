@@ -53,10 +53,13 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/auth/register", s.register)
 		r.Post("/auth/login", s.login)
 		r.Post("/auth/logout", s.logout)
+		r.Post("/auth/invite", s.acceptInvite)
+		r.Post("/auth/invite/status", s.inviteStatus)
 
 		r.Group(func(r chi.Router) {
 			r.Use(requireUser)
 			r.Get("/me", s.me)
+			r.Patch("/me", s.updateMe)
 			r.Post("/me/password", s.changePassword)
 
 			r.Get("/vocabulary", s.vocabulary)
@@ -86,6 +89,9 @@ func (s *Server) Handler() http.Handler {
 			r.Get("/analysis/steps", s.adminAnalysisSteps)
 			r.Get("/tags", s.adminTags)
 			r.Get("/users", s.adminListUsers)
+			r.Get("/invites", s.adminListInvites)
+			r.Post("/invites", s.adminCreateInvite)
+			r.Delete("/invites/{id}", s.adminRevokeInvite)
 		})
 
 		r.NotFound(func(w http.ResponseWriter, r *http.Request) {

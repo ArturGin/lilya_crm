@@ -11,6 +11,21 @@ export interface User {
   created_at: string;
 }
 
+export interface Invite {
+  id: number;
+  email: string;
+  role: Role;
+  status: "pending" | "used" | "revoked" | "expired";
+  /** Inviter's email. */
+  created_by: string | null;
+  created_at: string;
+  expires_at: string;
+  used_at: string | null;
+  /** Current email of the account created from the invite. */
+  user_email: string | null;
+  revoked_at: string | null;
+}
+
 export type TagKind = "pose" | "body_area" | "focus" | "level" | "other";
 
 export interface PostTag {

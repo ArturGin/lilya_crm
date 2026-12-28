@@ -182,6 +182,11 @@ span.timecode { cursor: default; }
 .step-option input { margin-top: 0.3rem; }
 .steps-table { box-shadow: none; border: 1px solid var(--line); margin: 0.5rem 0 1rem; }
 .steps-table td { vertical-align: top; }
+.status-invite-used { background: var(--accent-soft); color: var(--accent); }
+.status-invite-pending { background: var(--warn-soft); color: #8a6417; }
+.table + h2 { margin-top: 1.75rem; }
+.invite-link { margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
+.invite-link input { font-family: ui-monospace, monospace; font-size: 0.85rem; }
 .status-step-done { background: var(--accent-soft); color: var(--accent); }
 .status-step-running, .status-step-pending { background: var(--warn-soft); color: #8a6417; }
 .status-step-failed { background: #f6dedd; color: var(--danger); }

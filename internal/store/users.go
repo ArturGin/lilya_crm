@@ -135,3 +135,11 @@ func (s *Store) AdminTelegramIDs(ctx context.Context) ([]int64, error) {
 	}
 	return out, rows.Err()
 }
+
+// UpdateCredentials changes a user's email and/or password hash in one
+// statement (nil leaves a field as is). ErrConflict if the email is taken.
+func (s *Store) UpdateCredentials(ctx context.Context, userID int64, email, passwordHash *string) (User, error) {
+	return scanUser(s.pool.QueryRow(ctx, `
+		UPDATE users SET email = COALESCE($2, email), password_hash = COALESCE($3, password_hash), updated_at = now()
+		WHERE id = $1 RETURNING `+userCols, userID, email, passwordHash))
+}
